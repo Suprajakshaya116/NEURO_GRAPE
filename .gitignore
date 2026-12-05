@@ -39,3 +39,6 @@ NeuroGRAPE_pilot_processed_handoff.tar.gz
 # Scaled dataset arrays (local binary files > 100MB)
 final/
 *.npy
+
+# Research paper files (kept locally, excluded from Git)
+paper/
