@@ -1,7 +1,0 @@
-split,metric_name,higher_is_better,overall_value,worst_group_id,worst_group_name,worst_group_value,performance_gap,num_active_groups,group_0_value,group_0_count,group_1_value,group_1_count
-train,crossmodal_contrastive_loss,False,1.951419432957967,0,Cluster_0,1.951419432957967,0.0,2,1.951419432957967,12,1.951419432957967,12
-train,crossmodal_cosine_similarity,True,0.023337698153530557,0,Cluster_0,0.023337698153530557,0.0,2,0.023337698153530557,12,0.023337698153530557,12
-val,crossmodal_contrastive_loss,False,1.3820666372776031,0,Cluster_0,1.3820666372776031,0.0,2,1.3820666372776031,4,1.3820666372776031,4
-val,crossmodal_cosine_similarity,True,-0.03592641465365887,0,Cluster_0,-0.03592641465365887,0.0,2,-0.03592641465365887,4,-0.03592641465365887,4
-test,crossmodal_contrastive_loss,False,1.4731848686933517,0,Cluster_0,1.4731848686933517,0.0,2,1.4731848686933517,4,1.4731848686933517,4
-test,crossmodal_cosine_similarity,True,-0.023245317861437798,0,Cluster_0,-0.023245317861437798,0.0,2,-0.023245317861437798,4,-0.023245317861437798,4
