@@ -1,116 +1,114 @@
-# Neuro-GRAPE: Multimodal Neural Representation & Decoding
+# Neuro-GRAPE: Cross-Modal EEG–MEG Neural Representation Alignment with Group-Robust Adaptive Optimization
 
-**Phase 1–4 Completed**: Dataset Engineering, Preprocessing, Data Quality, Leakage Prevention & Integration Contracts.  
-**Author**: Member 1 (Dataset Engineer)  
-
----
-
-## 1. Project Overview
-
-Neuro-GRAPE investigates multimodal neural representation alignment across human **EEG**, **MEG**, and **fMRI** using the OpenNeuro THINGS datasets:
-- **EEG**: THINGS-EEG1 ([OpenNeuro ds003825](https://doi.org/10.18112/openneuro.ds003825.v1.1.0)), 63 scalp electrodes.
-- **MEG**: THINGS-MEG ([OpenNeuro ds004212](https://doi.org/10.18112/openneuro.ds004212.v2.0.0)), CTF 272 axial gradiometers.
-- **fMRI**: THINGS-fMRI ([OpenNeuro ds004192](https://doi.org/10.18112/openneuro.ds004192.v1.0.7)), Siemens Prisma 3T 2.0 mm BOLD.
-
-### Critical Cohort & Alignment Notice:
-The pilot recordings originate from **three independent human participants and three separate experiments**:
-- EEG: `sub-01`, RSVP recording (Univ. of Sydney).
-- MEG: `sub-BIGMEG2`, Session 07, Run 06 (NIH).
-- fMRI: `sub-01`, Session `things08`, Run 10 (NIH).
-
-**The three modalities share visual stimulus identity (`stimulus_id`) only**. There is **zero simultaneous recording, zero subject correspondence, and zero raw temporal synchronization**. Representation models must align features in a semantic/latent space, not via paired time-series loss functions.
+**Neuro-GRAPE** (**Neuro**imaging **G**roup-**R**obust **A**daptive **P**retraining & **E**mbedding) aligns single-trial human **EEG** and **MEG** brain recordings in a leakage-free, disentangled latent space while protecting minority subjects from representation collapse via **GroupDRO** over data-driven latent regimes.
 
 ---
 
-## 2. Directory Structure
+## 1. Project Overview & Scientific Context
 
-```
-d:/NEURO_GRAPE/
-├── configs/
-│   └── dataset_config.yaml           # Declarative pipeline & model parameters
+Neuro-GRAPE pairs un-averaged single-trial recordings from the OpenNeuro THINGS datasets across **2,804 paired EEG–MEG trials** spanning **1,499 visual object concepts** (`train=1,954` / 1,049 concepts, `val=424` / 224 concepts, `test=426` / 226 concepts in `data/splits/scaled_splits.csv`):
+
+- **EEG:** 63 scalp electrodes, `(2804, 63, 257)` @ 256 Hz (`sub-12`, THINGS-EEG1).
+- **MEG:** 310 axial/planar sensors, `(2804, 310, 257)` @ 256 Hz across 4 subjects (`sub-BIGMEG1`–`sub-BIGMEG4`, THINGS-MEG).
+
+### Cross-Subject Alignment Design
+EEG and MEG recordings come from **separate participants, instruments, and recording sessions**, paired solely by shared visual stimulus identity (`stimulus_id`). Consequently:
+- Models cannot rely on temporal synchronization or within-subject correlations.
+- All concept splits are strictly disjoint across `train`, `val`, and `test`.
+- Preprocessing (`TrimodalNormalizer`), centering centroids ($\boldsymbol{\mu}_{\text{train}}$), and KMeans latent regimes ($K$) are fit **strictly on `train`**.
+- Graph cross-attention is disabled at inference (`apply_graph=False`) so test queries never attend to the gallery.
+
+---
+
+## 2. Core Architecture
+
+`Full_Neuro_GRAPE (K=4)` combines five key components in `src/models/`:
+1. **Modality-Specific 1D-CNN Encoders + Anti-Collapse Normalization (`encoders.py`, `normalization.py`):** Independent 3-block 1D convolutional backbones followed by per-sample `LayerNorm` before $L_2$ unit-sphere projection ($\mathcal{S}^{127}$), eliminating positive-cone embedding collapse.
+2. **Dual Shared/Private Heads + Orthogonal Separation (`model.py`, `losses.py`):** Projects each modality into a 128-D **shared** semantic space and a 128-D **private** modality-specific space, enforced with an orthogonal separation penalty ($\lambda_{\text{priv}} = 0.5$).
+3. **Sensor-Energy Reconstruction (`model.py`, `losses.py`):** Reconstructs physical input representations from combined shared+private latents ($\lambda_{\text{recon}} = 0.2$).
+4. **4-Head Cross-Modal Graph Interaction (`graph.py`):** `CrossModalGraphLayer` models cross-modal neighborhood structure during training (`apply_graph=True`), while remaining off at inference (`apply_graph=False`).
+5. **GroupDRO Over Latent Regimes (`dro/clustering.py`, `dro/group_dro.py`):** Fits `KMeans(n_clusters=K)` on initial training embeddings and optimizes worst-regime loss via exponentiated gradient updates ($\eta_q$). Sweeping $K \in \{2, 3, 4, 5\}$ established **$K=4$** as optimal.
+
+---
+
+## 3. Five Downstream Evaluation Tasks & Key Results
+
+All evaluations are run under a unified **Zero-Leakage Protocol** via [`scripts/run_5tasks_component_ablation.py`](scripts/run_5tasks_component_ablation.py):
+
+| Task | Description | Chance / Baseline | `Full_Neuro_GRAPE (K=4)` Result |
+| :--- | :--- | :---: | :--- |
+| **Task A** | Binary Cross-Modal Matching & Exact 2AFC | `50.00%` | **52.72%** mean-centered 2AFC (**59.85%** raw F1; `K=2` reaches **52.11%** Bal. Acc / **0.5246** ROC-AUC) |
+| **Task B** | Coarse Semantic Category Classification (Animate vs. Inanimate) | `50.00%` | **53.02%** EEG Balanced Accuracy (beats ERM `51.12%` & all ablations `44.50%–48.22%`) |
+| **Task C** | Sensor-Energy Feature Reconstruction (Shared vs. Private Ridge Probes) | — | Private EEG **$R^2 = 0.5904$** ($r = 0.7591$), Private MEG **$R^2 = 0.3080$**; Shared invariant to amplitude offsets |
+| **Task D** | Within-Category Cross-Modal Retrieval | `66.14%` | **68.54%** Category Top-1, **0.7889** MRR, **90.85%** Recall@5 (`K=5` reaches **96.95%** Recall@5) |
+| **Task E** | Subject-Wise Distributional Robustness (4 MEG Cohorts) | `50.00%` floor | **52.15%** Worst-Group 2AFC, **8.19%** Disparity Gap (35% lower disparity than ERM `12.62%` / worst `44.19%`) |
+
+### Controlled Leave-One-Component-Out Ablation (`K=4`)
+Removing **Graph**, **GroupDRO**, or **Latent Regimes** collapses worst-subject 2AFC down to **37.60%–42.26%** (below the 50% chance floor), whereas full **`Full_Neuro_GRAPE_K4`** keeps every subject cohort above 50% (`52.15%` worst-group) while maintaining top EEG semantic separability (`53.02%`) and 2AFC (`52.72%`).
+
+Full tables, methodology, and plots are available in:
+- [`reports/NEURO_GRAPE_FIVE_TASKS_EVALUATION_AND_ABLATION.md`](reports/NEURO_GRAPE_FIVE_TASKS_EVALUATION_AND_ABLATION.md)
+- [`reports/NEURO_GRAPE_FIVE_TASKS_PREDICTION_AND_RESULTS_GUIDE.md`](reports/NEURO_GRAPE_FIVE_TASKS_PREDICTION_AND_RESULTS_GUIDE.md) ([PDF](reports/NEURO_GRAPE_FIVE_TASKS_PREDICTION_AND_RESULTS_GUIDE.pdf))
+
+---
+
+## 4. Repository Structure
+
+```text
+NEURO_GRAPE/
+├── checkpoints/
+│   └── best_scaled_neurogrape_model.pt           # Best scaled Neuro-GRAPE checkpoint
 ├── data/
-│   ├── manifests/
-│   │   └── data_inventory.csv        # Master tabular inventory (60 samples)
-│   ├── processed/
-│   │   ├── eeg/*.npy                 # 20 preprocessed EEG epochs (63, 225) @ 250 Hz
-│   │   ├── meg/*.npy                 # 20 preprocessed MEG epochs (272, 225) @ 250 Hz
-│   │   ├── fmri/*.npy                # 20 raw candidate BOLD windows (96, 96, 60, 4)
-│   │   └── fmri_beta/*.npy           # 20 trial-wise LS-S GLM beta volumes (96, 96, 60)
 │   └── splits/
-│       └── pilot_splits.csv          # Leakage-resistant split table (12 train, 4 val, 4 test)
-├── data_inventory.csv                # Primary root copy of master manifest
-├── docs/
-│   ├── integration_contract.md       # Consumer contract & executable examples for Members 2 & 3
-│   └── reproducible_setup_guide.md   # Step-by-step reproduction instructions
-├── NeuroGRAPE_handover/              # Read-only extracted raw pilot archive (1.53 GB)
-│   ├── raw/ (EEG, MEG, fMRI)
-│   ├── manifests/shared_stimuli.csv
-│   └── metadata/
+│       └── scaled_splits.csv                     # Concept-disjoint split manifest (1,954 / 424 / 426)
+├── docs/                                         # Reference papers, integration contract & setup guide
 ├── reports/
-│   ├── phase1_audit_and_plan.md      # Initial baseline audit & architecture plan
-│   ├── phase2_implementation_report.md# Minimal reusable pipeline implementation report
-│   ├── phase3_validation_report.md   # Scientific validation & fMRI feature resolution report
-│   ├── data_quality_report.md        # Detailed SNR, baseline, and noise audit
-│   ├── data_compatibility_and_stimulus_overlap.md # 5-dimensional compatibility report
-│   ├── leakage_audit.md              # Mathematical verification of split disjointness
-│   └── member1_final_handoff.md      # Final handoff specification
-├── requirements.txt                  # Pinned environment requirements
+│   ├── NEURO_GRAPE_FIVE_TASKS_EVALUATION_AND_ABLATION.md
+│   ├── NEURO_GRAPE_FIVE_TASKS_PREDICTION_AND_RESULTS_GUIDE.{md,pdf}
+│   └── artifacts/
+│       ├── scaled/                               # Baseline & K=2 scaled checkpoints
+│       ├── k_regime_study/                       # K in {2,3,4,5} checkpoints
+│       ├── augmented/                            # Augmented training checkpoints
+│       └── tasks_5_ablation/                     # 5-task & component ablation JSON, CSV & plots
 ├── scripts/
-│   └── build_pipeline.py             # Reproducible pipeline extraction script
+│   ├── train_scaled_model.py                     # Train baselines & scaled Neuro-GRAPE models
+│   ├── run_k_regime_experiments.py               # Sweep K in {2,3,4,5} for GroupDRO latent regimes
+│   ├── train_augmented_scaled_model.py           # Train with channel dropout / temporal cutout / noise
+│   ├── run_5tasks_component_ablation.py          # Unified 5-task evaluation + 6-way component ablation
+│   └── convert_paper_to_pdf.py                   # Headless Chrome + MathJax + Mermaid PDF renderer
 ├── src/
-│   └── data/
-│       ├── __init__.py
-│       ├── dataset.py                # NeuroGrapeDataset loader class
-│       └── preprocessing.py          # MNE & NiBabel preprocessing & LS-S beta estimation
-└── tests/
-    └── test_dataset.py               # Automated unit & regression test suite (8 test cases)
+│   ├── data/                                     # Dataset loader & adaptive sampler
+│   ├── dro/                                      # KMeans regime clustering, GroupDRO & evaluation
+│   ├── evaluation/                               # Retrieval & evaluation utilities
+│   └── models/                                   # 1D-CNN encoders, graph layer, losses & training loop
+├── tests/                                        # Self-contained unit test suite (108 tests)
+├── .gitignore
+└── requirements.txt
 ```
+
+*(Note: Local binary dataset arrays under `final/` and `*.npy`, as well as local `paper/` manuscripts, are excluded from Git via `.gitignore`.)*
 
 ---
 
-## 3. Quickstart: Loading Preprocessed Pilot Data
-
-No need to rerun preprocessing! All preprocessed features are stored on disk.
-
-```python
-from pathlib import Path
-from src.data.dataset import NeuroGrapeDataset
-
-# 1. Load dataset
-manifest_file = Path("data_inventory.csv")
-dataset_eeg = NeuroGrapeDataset(manifest=manifest_file, modality="eeg", split="train")
-
-# 2. Access a sample
-sample = dataset_eeg[0]
-print(sample["sample_id"])      # 'eeg_sub-01_task-rsvp_run-01_trial-000000_banner-02s'
-print(sample["features"].shape) # (63 channels, 225 timepoints)
-print(sample["signal_units"])   # 'V' (Volts)
-
-# 3. Stack an entire split for Member 2
-eeg_batch, meta_df = dataset_eeg.get_modality_batch("eeg", split="train")
-print(eeg_batch.shape)          # (12, 63, 225)
-```
-
----
-
-## 4. Environment Setup & Reproduction
+## 5. Quickstart & Commands
 
 ```powershell
-# 1. Activate project environment
-cd D:\NEURO_GRAPE
+# 1. Activate environment
 .\.venv\Scripts\Activate.ps1
 
-# 2. Run the test suite (8 tests)
-python tests/test_dataset.py -v
+# 2. Run unit test suite (108 tests)
+python -m unittest discover -s tests -p "test_*.py"
 
-# 3. (Optional) Rebuild preprocessed arrays from raw recordings
-python scripts/build_pipeline.py
+# 3. Run the unified 5-task evaluation & component ablation suite
+python scripts/run_5tasks_component_ablation.py
+
+# 4. (Optional) Re-run training / K-regime sweep / augmented training
+python scripts/train_scaled_model.py
+python scripts/run_k_regime_experiments.py
+python scripts/train_augmented_scaled_model.py
 ```
 
 ---
 
-## 5. Known Limitations & Scientific Decisions
-
-1. **Raw fMRI Confounders**: The pilot archive contains raw functional BOLD without motion realignment regressors (`confounds_timeseries.tsv`) or an anatomical T1w brain mask. The implemented LS-S beta estimation deconvolves overlapping trial BOLD signals using the canonical SPM HRF and high-pass DCT drift basis, but residual motion variance remains un-regressed until fMRIPrep derivatives are ingested.
-2. **Pilot Sample Size**: The 20 shared stimuli are intended for software engineering, tensor verification, and pipeline testing. They do not constitute a statistically powered machine learning benchmark.
-3. **Data Licensing & Privacy**: The OpenNeuro source datasets are licensed under CC0 (Public Domain Dedication). Raw files must remain read-only and outside Git version control.
+## 6. Data Licensing
+The underlying OpenNeuro THINGS-EEG1, THINGS-MEG, and THINGS-fMRI datasets are licensed under **CC0 (Public Domain Dedication)**. Raw/large binary arrays remain outside Git version control.
